@@ -33,10 +33,11 @@ class ValidateQuestionDTO:
         if self.phase not in ("cf", "0", "1", "2", "3"):
             raise InvalidField("Invalid field \"phase\", not in [\"cf\", \"0\", \"1\", \"2\", \"3\"]")
 
-        if not self.level:
+        # some old exams have problems without level (empty string)
+        if self.level is None:
             raise MissingField("Missing field \"level\"")
 
-        if self.level not in ("m", "j", "0", "1", "2", "s", "u"):
+        if self.level and self.level not in ("m", "j", "0", "1", "2", "s", "u"):
             raise InvalidField("Invalid field \"level\", not in [\"m\", \"j\", \"0\", \"1\", \"2\", \"s\", \"u\"]")
 
         if not self.name:

@@ -5,6 +5,7 @@ The file is cached in memory and automatically reloaded when its modification
 time changes (for example after the admin scripts rewrite it), so the server
 never keeps serving stale data.
 """
+import hashlib
 import json
 import os
 import threading
@@ -16,6 +17,7 @@ JSON_PATH = PROJECT_ROOT / "questions" / "answer_urls.json"
 _lock = threading.Lock()
 _cache: dict = {}
 _cache_mtime: float | None = None
+_cache_version: str = ""
 
 def _sort_years(data: dict) -> dict:
     # numeric years first (ascending), anything unexpected at the end
@@ -33,7 +35,7 @@ def get_data(required: bool = True) -> dict:
     :param required: if True raises ``FileNotFoundError`` when the json does not
                      exist, otherwise returns an empty dict
     """
-    global _cache, _cache_mtime
+    global _cache, _cache_mtime, _cache_version
 
     try:
         mtime = os.path.getmtime(JSON_PATH)
@@ -46,10 +48,20 @@ def get_data(required: bool = True) -> dict:
 
     with _lock:
         if _cache_mtime != mtime:
-            with JSON_PATH.open("r", encoding="utf-8") as json_file:
-                _cache = _sort_years(json.load(json_file))
+            raw = JSON_PATH.read_bytes()
+            _cache = _sort_years(json.loads(raw.decode("utf-8")))
+            _cache_version = hashlib.sha1(raw).hexdigest()[:16]
             _cache_mtime = mtime
         return _cache
+
+def get_version() -> str:
+    """
+    Short hash of the current json content. Changes whenever the questions
+    change, so clients can keep a cached copy and only download it again
+    when this value is different.
+    """
+    get_data(required=False)
+    return _cache_version
 
 def invalidate():
     """Forces the next ``get_data`` call to read the file again."""

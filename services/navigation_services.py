@@ -29,6 +29,55 @@ def validate(year=None, phase=None, level=None, problem=None):
 
     return None
 
+# order in which levels are shown (youngest to oldest); unknown ones go last
+LEVEL_ORDER = {"m": 0, "j": 1, "0": 2, "1": 3, "2": 4, "3": 5, "s": 6, "u": 7}
+PHASE_ORDER = {"0": 0, "1": 1, "2": 2, "3": 3, "cf": 4}
+
+def is_available(info) -> bool:
+    """Whether the server has the answers of a problem (accepts the list or dict format)."""
+    if isinstance(info, dict):
+        return bool(info.get("downloaded"))
+    return bool(info[1])
+
+def build_tree(data: dict) -> list[dict]:
+    """
+    Converts the json into nested lists. Lists keep the order on the client
+    (JS objects reorder numeric keys like "2025" or "1").
+    """
+    tree = []
+    for year in sorted(data, key=lambda y: int(y) if y.isdigit() else -1, reverse=True):
+        phases = []
+        for phase in sorted(data[year], key=lambda p: (PHASE_ORDER.get(p, 99), p)):
+            levels = []
+            for level in sorted(data[year][phase], key=lambda l: (LEVEL_ORDER.get(l, 99), l)):
+                problems = [
+                    {"name": name, "available": is_available(info)}
+                    for name, info in data[year][phase][level].items()
+                ]
+                levels.append({"level": level, "problems": problems})
+            phases.append({"phase": phase, "levels": levels})
+        tree.append({"year": year, "phases": phases})
+    return tree
+
+def nav_tree(version: str | None = None) -> tuple[dict, int]:
+    """
+    Returns every year, phase, level and problem in a single response.
+    If ``version`` is the current one, the tree is not sent again.
+    """
+    data = answers_data.get_data()
+    current_version = answers_data.get_version()
+
+    if version and version == current_version:
+        return {"data": {"version": current_version, "unchanged": True}}, 200
+
+    return {
+        "data": {
+            "version": current_version,
+            "unchanged": False,
+            "tree": build_tree(data),
+        }
+    }, 200
+
 def nav_years() -> tuple[dict[str, str | list[str]], int]:
     JSON_DATA = answers_data.get_data()
 
@@ -63,9 +112,10 @@ def nav_problems(year: str, phase: str, level: str) -> tuple[dict[str, str | lis
     validate(year, phase, level)
     JSON_DATA = answers_data.get_data()
 
-    answer_url_problems = [ 
-        (name, data[1]) 
-        for name, data in JSON_DATA[year][phase][level].items() ]
+    answer_url_problems = [
+        (name, is_available(info))
+        for name, info in JSON_DATA[year][phase][level].items()
+    ]
 
     return {
         "ano": year,

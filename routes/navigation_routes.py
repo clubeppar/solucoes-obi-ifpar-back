@@ -1,7 +1,27 @@
-from flask import Blueprint
-from services.navigation_services import nav_years, nav_phases, nav_levels, nav_problems, nav_problem
+from flask import Blueprint, request
+from services.navigation_services import nav_tree, nav_years, nav_phases, nav_levels, nav_problems, nav_problem
 
 nav_BP = Blueprint("nav", __name__, url_prefix="/nav")
+
+@nav_BP.route("/tree", methods=["GET"])
+def get_tree():
+    """
+    Returns all the years, phases, levels and problems at once, so the client
+    can navigate without new requests.
+
+    :query string version: (optional) version the client already has cached.
+                           If it is the current one, ``tree`` is omitted and
+                           ``unchanged`` is true
+
+    :status 200: Returns the version and the tree
+
+    :>json string version: Hash of the current data, use it to cache the tree
+    :>json boolean unchanged: Whether the given ``version`` is still the current one
+    :>json array tree: (only when ``unchanged`` is false) list of
+                       ``{year, phases: [{phase, levels: [{level, problems: [{name, available}]}]}]}``,
+                       years in descending order
+    """
+    return nav_tree(request.args.get("version"))
 
 @nav_BP.route("/years", methods=["GET"])
 def get_years():
