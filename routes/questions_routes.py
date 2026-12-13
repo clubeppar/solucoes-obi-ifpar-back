@@ -36,7 +36,7 @@ def validate_question():
         See example ``curl`` commands at the end of the ``questions_service.py``
         file and check output there
     """
-    body = request.get_json()
+    body = request.get_json(silent=True)
     
     if not body:
         raise MissingField("Missing JSON body")

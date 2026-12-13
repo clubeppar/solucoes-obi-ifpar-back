@@ -6,6 +6,7 @@ import subprocess
 import time
 import psutil
 import shutil
+import sys
 
 from dtos.validate_questions_dto import ValidateQuestionDTO
 from errors.content_not_found import ContentNotFound
@@ -20,6 +21,10 @@ def is_test_file(name: str) -> bool:
     # why must the names vary so much :(
     # it varies between phases???
     return bool(re.match(r"^(:in\d+|entrada|\d+\.in|\w+\.i\d+|out\d+|saida|\d+\.sol|\w+\.o\d+)", name))
+
+def natural_key(value: str):
+    # "2" < "10" instead of "10" < "2"
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", value)]
 
 def extract_id(filename: str) -> str:
     # capture digits
@@ -45,13 +50,13 @@ def pair_tests(tests_path: pathlib.Path) -> list[tuple[pathlib.Path, pathlib.Pat
 
     # pair the files
     pairs = []
-    for test_id in sorted(inputs.keys()):
+    for test_id in sorted(inputs.keys(), key=natural_key):
         if test_id in outputs:
             pairs.append((inputs[test_id], outputs[test_id]))
     return pairs
 
 # returns run command and cleanup command
-def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, list[list[str]] | None]:
+def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, list, str | None]:
     _, ext = os.path.splitext(filename)
     cmd = None
     tempdir = tempfile.mkdtemp() # store compile artifacts
@@ -70,17 +75,18 @@ def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, l
     try:
         match ext:
             case ".py":
-                result = subprocess.run(["python", "-m", "py_compile", path], capture_output=True, text=True)
+                # sys.executable: same interpreter as the server ("python" may not exist on linux)
+                result = subprocess.run([sys.executable, "-m", "py_compile", path], capture_output=True, text=True)
                 if result.returncode != 0:
                     compile_error = (result.stderr.strip() or result.stdout.strip())
                 else:
-                    cmd = ["python", path]
+                    cmd = [sys.executable, path]
             case ".js":
                 cmd = ["node", path]
             case ".c":
                 # compile the file
                 exe = os.path.join(tempdir, "a.out")
-                result = subprocess.run(["gcc", "-lm", "-O2", "-static", "-x", "c", path, "-o", exe], capture_output=True, text=True)
+                result = subprocess.run(["gcc", "-O2", "-static", "-x", "c", path, "-o", exe, "-lm"], capture_output=True, text=True)
                 if result.returncode != 0:
                     compile_error = (result.stderr.strip() or result.stdout.strip())
                 else:
@@ -111,6 +117,77 @@ def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, l
 
     return cmd, cleanup, compile_error
 
+MAX_TIME = 5  # in seconds
+MAX_MEMORY = 512 * 1024 * 1024  # in bytes
+POLL_INTERVAL = 0.010  # in seconds
+
+def normalize_output(text: str) -> str:
+    # ignore "\r", trailing spaces of each line and blank lines at the end
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "\n".join(line.rstrip() for line in lines).strip("\n")
+
+def run_test(command: list[str], inp: pathlib.Path) -> dict:
+    """
+    Runs ``command`` once with ``inp`` as stdin.
+
+    stdout/stderr go to temporary files instead of pipes: with pipes a program
+    that prints more than the pipe buffer (~64KB) blocks until someone reads
+    it, which made big outputs look like a TLE.
+    """
+    has_timeouted = False
+    has_exceeded_max_memory = False
+    peak_mem = 0
+
+    with inp.open("rb") as inp_file, \
+            tempfile.TemporaryFile() as out_file, \
+            tempfile.TemporaryFile() as err_file:
+        stime = time.perf_counter()
+        p = subprocess.Popen(command, stdin=inp_file, stdout=out_file, stderr=err_file)
+
+        try:
+            ps_proc = psutil.Process(p.pid)
+        except psutil.NoSuchProcess:
+            ps_proc = None
+
+        # poll process every POLL_INTERVAL to check it's memory usage
+        while p.poll() is None:
+            if time.perf_counter() - stime >= MAX_TIME:
+                has_timeouted = True
+                break
+            if ps_proc is not None:
+                try:
+                    peak_mem = max(peak_mem, ps_proc.memory_info().rss)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+                if peak_mem > MAX_MEMORY:
+                    has_exceeded_max_memory = True
+                    break
+            time.sleep(POLL_INTERVAL)
+
+        if has_timeouted or has_exceeded_max_memory:
+            p.kill()  # kill it >:(
+        try:
+            p.wait(timeout=10)  # wait for it to die
+        except subprocess.TimeoutExpired:
+            pass
+
+        total_time = time.perf_counter() - stime
+
+        out_file.seek(0)
+        err_file.seek(0)
+        stdout = out_file.read().decode("utf-8", errors="replace")
+        stderr = err_file.read().decode("utf-8", errors="replace")
+
+    return {
+        "stdout": stdout.strip(),
+        "stderr": stderr.strip(),
+        "returncode": p.returncode,
+        "timeouted": has_timeouted,
+        "memory_exceeded": has_exceeded_max_memory,
+        "time": total_time,
+        "memory": peak_mem / (1024 * 1024),  # return in MB
+    }
+
 def validate_subtask(path: pathlib.Path, command: list[str]):
     # this folder should contain a list of tasks to compare the file against
     # the current code assumes that it goes in the structure past like 2017 idk
@@ -120,152 +197,62 @@ def validate_subtask(path: pathlib.Path, command: list[str]):
     #  This variable will be later used as an attribute for results
     tests_attribute = []
 
-
-    # We'll have four possible integer values indicating the execution status in the "success" attribute 
-    # All possible results are: 
+    # We'll have five possible integer values indicating the execution status in the "success" attribute
+    # All possible results are:
     # 0 -> Error (Outputs do not correspond)
     # 1 -> Success
     # 2 -> TLE (Time Limit exceeded)
     # 3 -> MLE (Memory limit exceeded)
-    # 4 -> RTE (Run Time Error) 
+    # 4 -> RTE (Run Time Error)
 
     for inp, out in tests:
+        code_input = inp.read_text(encoding="utf-8", errors="replace")
+        expected_output = out.read_text(encoding="utf-8", errors="replace").strip()
+
+        result = {
+            "input": code_input,
+            "correct_output": expected_output,
+            "user_output": "",
+            "success": 0,
+            "error": "",
+            "time": -1,
+            "memory": -1,
+        }
 
         try:
-            inp_file = inp.open()
-            stime = time.perf_counter()
-            p = subprocess.Popen(
-                command,
-                stdin=inp_file,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True
-            )
+            run = run_test(command, inp)
+        except Exception as e:
+            result["success"] = 4
+            result["error"] = f"Could not run the code: {e}"
+            tests_attribute.append(result)
+            continue
 
-            ps_proc = psutil.Process(p.pid)
+        result["time"] = run["time"]
+        result["memory"] = run["memory"]
 
-            peak_mem = -1
-            MAX_TIME = 5 # in seconds
-            MAX_MEMORY = 512 * 1024 * 1024
-
-            has_timeouted = False
-            has_exceeded_max_memory = False
-            # poll process every 10ms to check it's memory usage
-            while True:
-                if p.poll() is not None:
-                    break # process has finished
-                elif time.perf_counter() - stime >= MAX_TIME:
-                    has_timeouted = True
-                    break # timeout
-                try:
-                    mem_info = ps_proc.memory_info()
-                    peak_mem = max(peak_mem, mem_info.rss)
-
-                    if peak_mem > MAX_MEMORY: 
-                        has_exceeded_max_memory = True 
-                        break 
-
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    break
-                time.sleep(0.010)
-            
-            # final check
-            try:
-                mem_info = ps_proc.memory_info()
-                peak_mem = max(peak_mem, mem_info.rss)
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                pass
-            
-            if not has_timeouted:
-                stdout, stderr = p.communicate(timeout=10)
-                stdout = stdout.strip()
-                stderr = stderr.strip()
+        if run["timeouted"]:
+            result["success"] = 2
+        elif run["memory_exceeded"]:
+            result["success"] = 3
+        elif run["returncode"] != 0:
+            # warnings printed to stderr are not errors, only a non-zero exit code is
+            result["success"] = 4
+            result["user_output"] = run["stdout"]
+            result["error"] = run["stderr"] or f"Process exited with code {run['returncode']}"
+        else:
+            result["user_output"] = run["stdout"]
+            if normalize_output(run["stdout"]) == normalize_output(expected_output):
+                correct_tests += 1
+                result["success"] = 1
             else:
-                p.kill() # kill it >:(
-                p.wait(10) # wait for it to die
-
-            total_time = time.perf_counter() - stime
-
-            inp_file.close()
-
-            code_input = inp.read_text()
-            expected_output = out.read_text().strip()
-
-            if has_timeouted:
-                result = {
-                    "input": code_input,
-                    "correct_output": expected_output,
-                    "user_output": "",
-                    "success": 2,
-                    "error": "",
-                    "time": total_time,
-                    "memory": peak_mem / (1024 * 1024) # return in Mb
-                }
-
-            elif has_exceeded_max_memory:
-                result = {
-                    "input": code_input,
-                    "correct_output": expected_output,
-                    "user_output": "",
-                    "success": 3,
-                    "error": "",
-                    "time": total_time, 
-                    "memory": peak_mem / (1024 * 1024) # return in Mb
-                }
-
-            else:
-                # compare stdout with the expected output file
-
-                if stderr == "" and stdout == expected_output:
-                    correct_tests += 1
-
-                    result = {
-                        "input": code_input,
-                        "correct_output": expected_output,
-                        "user_output": stdout,
-                        "success": 1,
-                        "error": "",
-                        "time": total_time,
-                        "memory": peak_mem / (1024 * 1024) # return in Mb
-                    }
-                elif stderr != "":
-                    result = {
-                        "input": code_input,
-                        "correct_output": expected_output,
-                        "user_output": "",
-                        "success": 4,
-                        "error": stderr,
-                        "time": total_time,
-                        "memory": peak_mem / (1024 * 1024) # return in Mb
-                    }
-                else:
-                    result = {
-                        "input": code_input,
-                        "correct_output": expected_output,
-                        "user_output": stdout, 
-                        "success": 0,
-                        "error": "",
-                        "time": total_time,
-                        "memory": peak_mem / (1024 * 1024) # return in Mb
-                    }
-        
-        except subprocess.TimeoutExpired:
-            result = {
-                "input": code_input,
-                "correct_output": expected_output,
-                "user_output": "",
-                "success": 2,
-                "error": "",
-                "time": -1,
-                "memory": -1
-            }
+                result["success"] = 0
 
         tests_attribute.append(result)
 
     results = {
-      "total_tests": len(tests),
-       "correct_tests": correct_tests,
-       "tests": tests_attribute
+        "total_tests": len(tests),
+        "correct_tests": correct_tests,
+        "tests": tests_attribute
     }
 
     return results
@@ -305,11 +292,14 @@ def validate_answers(data: ValidateQuestionDTO):
     # folder path should now contain the sub-task folders
 
     # fastest way i could think to do this
-    subtasks: list[pathlib.Path] = list(filter(
-        lambda path: is_subtask_folder(str(path.stem)),
-        map(lambda path: folder_path / path,
-         os.listdir(folder_path))
-    ))
+    subtasks: list[pathlib.Path] = sorted(
+        (
+            folder_path / path
+            for path in os.listdir(folder_path)
+            if (folder_path / path).is_dir() and is_subtask_folder(path)
+        ),
+        key=lambda path: natural_key(path.name),
+    )
 
     correct_subtasks = 0 
     
@@ -361,7 +351,8 @@ def validate_answers(data: ValidateQuestionDTO):
     for i, subtask in enumerate(subtasks):
         response["subtasks"][i] = validate_subtask(subtask, cmd)
         
-        if response["subtasks"][i]["total_tests"] == response["subtasks"][i]["correct_tests"]:
+        subtask_result = response["subtasks"][i]
+        if subtask_result["total_tests"] > 0 and subtask_result["total_tests"] == subtask_result["correct_tests"]:
             correct_subtasks += 1
 
     response["correct_subtasks"] = correct_subtasks
@@ -373,8 +364,9 @@ def validate_answers(data: ValidateQuestionDTO):
             subprocess.call(command)
 
     # add in the max time and max memory
-    response["max_time"] = max(test["time"] for sub in response["subtasks"] for test in sub["tests"])
-    response["max_memory"] = max(test["memory"] for sub in response["subtasks"] for test in sub["tests"])
+    all_tests = [test for sub in response["subtasks"] for test in sub["tests"]]
+    response["max_time"] = max((test["time"] for test in all_tests), default=0)
+    response["max_memory"] = max((test["memory"] for test in all_tests), default=0)
 
     # data gotten, just return it
     return {"data": response}, 200

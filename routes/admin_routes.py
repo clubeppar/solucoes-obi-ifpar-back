@@ -14,7 +14,7 @@ def login():
     
     :status 401: Incorrect username or password
     """
-    data, status = admin_services.login(request.get_json())
+    data, status = admin_services.login(request.get_json(silent=True))
     return data, status
 
 @admin_BP.route("/reset_password", methods=["POST"])
@@ -32,7 +32,7 @@ def reset_password():
 
         Password will be stripped of leading and trailing whitespace
     """
-    data, status = admin_services.reset_password(request.get_json())
+    data, status = admin_services.reset_password(request.get_json(silent=True))
     return data, status
 
 @admin_BP.route("/clear_urls", methods=["POST"])
@@ -48,7 +48,7 @@ def clear_urls():
     :status 200: Script ran sucessfully
     :status 403: Invalid auth token or was unauthorized
     """
-    body = request.get_json() or {}
+    body = request.get_json(silent=True) or {}
     years: list[str] | None = body.get("years") or None
 
     data, status = admin_services.clear_urls(years)
@@ -68,7 +68,7 @@ def download_zips():
     :status 200: Script ran sucessfully
     :status 403: Invalid auth token or was unauthorized
     """
-    body = request.get_json() or {}
+    body = request.get_json(silent=True) or {}
     years: list[str] | None = body.get("years") or None
 
     data, status = admin_services.download_zips(years)
@@ -87,7 +87,7 @@ def modernize_urls():
     :status 201: Script ran sucessfully
     :status 403: Invalid auth token or was unauthorized
     """
-    body = request.get_json() or {}
+    body = request.get_json(silent=True) or {}
     years: list[str] | None = body.get("years") or None
 
     data, status = admin_services.modernize_urls(years)

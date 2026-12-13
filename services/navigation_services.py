@@ -1,29 +1,9 @@
-from os.path import abspath
-import json
 from errors.invalid_field import InvalidField
-from errors.missing_field import MissingField
 from errors.content_not_found import ContentNotFound
-
-JSON_DATA = {}
-
-def load_json():
-    global JSON_DATA
-    if JSON_DATA != {}:
-        return
-    try:
-        with open("./questions/answer_urls.json", "r", encoding="utf-8") as json_file:
-            JSON_DATA = json.load(json_file)
-            JSON_DATA = dict(
-                sorted(
-                    JSON_DATA.items(),
-                    key=lambda item: int(item[0]),
-                )
-            )
-    except FileNotFoundError:
-        raise FileNotFoundError(f"Missing url json file at '{abspath('./questions/answer_urls.json')}', follow the README to fix")
+from services import answers_data
 
 def validate(year=None, phase=None, level=None, problem=None):
-    load_json()
+    JSON_DATA = answers_data.get_data()
 
     if year:
         if not year.isdigit():
@@ -50,7 +30,7 @@ def validate(year=None, phase=None, level=None, problem=None):
     return None
 
 def nav_years() -> tuple[dict[str, str | list[str]], int]:
-    load_json()
+    JSON_DATA = answers_data.get_data()
 
     answer_url_years = list(JSON_DATA.keys())
 
@@ -58,6 +38,7 @@ def nav_years() -> tuple[dict[str, str | list[str]], int]:
 
 def nav_phases(year: str) -> tuple[dict[str, str | list[str]], int]:
     validate(year)
+    JSON_DATA = answers_data.get_data()
     
     answer_url_phases = list(JSON_DATA[year].keys())
 
@@ -68,6 +49,7 @@ def nav_phases(year: str) -> tuple[dict[str, str | list[str]], int]:
 
 def nav_levels(year: str, phase: str) -> tuple[dict[str, str | list[str]], int]:
     validate(year, phase)
+    JSON_DATA = answers_data.get_data()
 
     answer_url_levels = list(JSON_DATA[year][phase].keys())
 
@@ -79,6 +61,7 @@ def nav_levels(year: str, phase: str) -> tuple[dict[str, str | list[str]], int]:
 
 def nav_problems(year: str, phase: str, level: str) -> tuple[dict[str, str | list[str]], int]:
     validate(year, phase, level)
+    JSON_DATA = answers_data.get_data()
 
     answer_url_problems = [ 
         (name, data[1]) 
@@ -93,6 +76,7 @@ def nav_problems(year: str, phase: str, level: str) -> tuple[dict[str, str | lis
 
 def nav_problem(year: str, phase: str, level: str, problem: str) -> tuple[dict[str, str], int]:
     validate(year, phase, level, problem)
+    JSON_DATA = answers_data.get_data()
 
     problem_url, problem_flag = JSON_DATA[year][phase][level][problem]
 
