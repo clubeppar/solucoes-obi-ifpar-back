@@ -33,11 +33,14 @@ def validate(year=None, phase=None, level=None, problem=None):
 LEVEL_ORDER = {"m": 0, "j": 1, "0": 2, "1": 3, "2": 4, "3": 5, "s": 6, "u": 7}
 PHASE_ORDER = {"0": 0, "1": 1, "2": 2, "3": 3, "cf": 4}
 
-def is_available(info) -> bool:
-    """Whether the server has the answers of a problem (accepts the list or dict format)."""
-    if isinstance(info, dict):
-        return bool(info.get("downloaded"))
-    return bool(info[1])
+# Bump when the shape of the tree changes (e.g. a new field), so clients drop
+# the tree they cached even if the questions themselves did not change.
+# 2: problems have "pdf"
+TREE_FORMAT_VERSION = "2"
+
+def is_available(info: dict) -> bool:
+    """Whether the server has the answers of a problem."""
+    return bool(info.get("downloaded"))
 
 def build_tree(data: dict) -> list[dict]:
     """
@@ -51,7 +54,7 @@ def build_tree(data: dict) -> list[dict]:
             levels = []
             for level in sorted(data[year][phase], key=lambda l: (LEVEL_ORDER.get(l, 99), l)):
                 problems = [
-                    {"name": name, "available": is_available(info)}
+                    {"name": name, "available": is_available(info), "pdf": info.get("pdf")}
                     for name, info in data[year][phase][level].items()
                 ]
                 levels.append({"level": level, "problems": problems})
@@ -65,7 +68,7 @@ def nav_tree(version: str | None = None) -> tuple[dict, int]:
     If ``version`` is the current one, the tree is not sent again.
     """
     data = answers_data.get_data()
-    current_version = answers_data.get_version()
+    current_version = f"{TREE_FORMAT_VERSION}.{answers_data.get_version()}"
 
     if version and version == current_version:
         return {"data": {"version": current_version, "unchanged": True}}, 200
@@ -128,13 +131,14 @@ def nav_problem(year: str, phase: str, level: str, problem: str) -> tuple[dict[s
     validate(year, phase, level, problem)
     JSON_DATA = answers_data.get_data()
 
-    problem_url, problem_flag = JSON_DATA[year][phase][level][problem]
+    info = JSON_DATA[year][phase][level][problem]
 
     return {
         "ano": year,
         "fase": phase,
         "nivel": level,
         "questao": problem,
-        "url": problem_url,
-        "flag": problem_flag
+        "url": info["zip"],
+        "flag": is_available(info),
+        "pdf": info.get("pdf"),
     }, 200

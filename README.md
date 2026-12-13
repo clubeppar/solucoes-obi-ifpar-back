@@ -77,6 +77,22 @@ Atualize os dados das questões:
 python scripts/get_urls.py
 ```
 
+Se você já tem o `questions/answer_urls.json`, use o `update_urls.py` (adiciona só os anos novos). Com `--refresh` ele também raspa de novo os anos que já existem, preenchendo campos novos como o link do PDF da prova, sem perder quais gabaritos já foram baixados:
+```bash
+python scripts/update_urls.py --refresh          # todos os anos
+python scripts/update_urls.py 2025 2024 --refresh  # só esses anos
+```
+
+Cada questão no JSON tem o formato:
+```json
+"pizzaria": {
+  "zip": "/static/extras/obi2025/gabaritos/2025f1pj_pizzaria.zip",
+  "downloaded": true,
+  "pdf": "https://olimpiada.ic.unicamp.br/static/extras/obi2025/provas/ProvaOBI2025_f1p1.pdf"
+}
+```
+O formato antigo (`[zip, baixado]`) ainda é aceito e é convertido na próxima vez que um script salvar o arquivo.
+
 Baixe os gabaritos de todas as questões (opcional - necessário apenas se for usar a função de submissão):
 ```bash
 python scripts/download_answers.py

@@ -11,6 +11,8 @@ import os
 import threading
 from pathlib import Path
 
+from scripts.problem_entry import normalize_data
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 JSON_PATH = PROJECT_ROOT / "questions" / "answer_urls.json"
 
@@ -30,7 +32,8 @@ def _sort_years(data: dict) -> dict:
 
 def get_data(required: bool = True) -> dict:
     """
-    Returns the parsed json (years sorted ascending).
+    Returns the parsed json (years sorted ascending), with every problem in
+    the dict format ``{"zip", "downloaded", "pdf"}`` (see ``scripts/problem_entry.py``).
 
     :param required: if True raises ``FileNotFoundError`` when the json does not
                      exist, otherwise returns an empty dict
@@ -49,7 +52,7 @@ def get_data(required: bool = True) -> dict:
     with _lock:
         if _cache_mtime != mtime:
             raw = JSON_PATH.read_bytes()
-            _cache = _sort_years(json.loads(raw.decode("utf-8")))
+            _cache = _sort_years(normalize_data(json.loads(raw.decode("utf-8"))))
             _cache_version = hashlib.sha1(raw).hexdigest()[:16]
             _cache_mtime = mtime
         return _cache

@@ -142,9 +142,9 @@ def download_zips(years: list[str] | None):
     return {}, 201
 
 @requires_admin
-def modernize_urls(years: list[str] | None):
+def modernize_urls(years: list[str] | None, refresh_existing: bool = False):
     years = set(years) if years else None
-    update_urls.main(years)
+    update_urls.main(years, refresh_existing=refresh_existing)
     answers_data.invalidate()
 
     return {}, 201
