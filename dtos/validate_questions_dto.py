@@ -36,8 +36,8 @@ class ValidateQuestionDTO:
         if not self.level:
             raise MissingField("Missing field \"level\"")
 
-        if self.level not in ("j", "0", "1", "2", "s", "u"):
-            raise InvalidField("Invalid field \"level\", not in [\"j\", \"0\", \"1\", \"2\", \"s\", \"u\"]")
+        if self.level not in ("m", "j", "0", "1", "2", "s", "u"):
+            raise InvalidField("Invalid field \"level\", not in [\"m\", \"j\", \"0\", \"1\", \"2\", \"s\", \"u\"]")
 
         if not self.name:
             raise MissingField("Missing field \"name\"")

@@ -18,7 +18,7 @@ def validate(year=None, phase=None, level=None, problem=None):
             raise ContentNotFound("Phase not found")
 
     if level:
-        if level not in ("j", "1", "2", "s", "u", "0"):
+        if level not in ("m", "j", "1", "2", "s", "u", "0"):
             raise InvalidField("Invalid level format")
         if level not in JSON_DATA[year][phase]:
             raise ContentNotFound("Level not found")

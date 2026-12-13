@@ -106,6 +106,7 @@ def convert_level(level: str) -> str:
     level = level.strip().lower()
 
     patterns = [
+        (r"^nível\s*m.*$", "m"),
         (r"^nível\s*s.*$", "s"),
         (r"^nível\s*j.*$", "j"),
         (r"^nível\s*u.*$", "u"),

@@ -23,5 +23,5 @@ class ValidateSearchDTO:
         if self.phase and self.phase not in ("cf", "0", "1", "2", "3"):
             raise InvalidField("Invalid phase format")
 
-        if self.level and self.level not in ("j", "0", "1", "2", "s", "u"):
+        if self.level and self.level not in ("m", "j", "0", "1", "2", "s", "u"):
             raise InvalidField("Invalid level format")
