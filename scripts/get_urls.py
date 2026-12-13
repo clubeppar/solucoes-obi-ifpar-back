@@ -3,6 +3,12 @@ from bs4 import BeautifulSoup, Tag
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import urljoin
+
+try:
+    from scripts.problem_entry import make_problem
+except ModuleNotFoundError:
+    from problem_entry import make_problem
 
 BASE_URL = "https://olimpiada.ic.unicamp.br"
 VERSION = "0.1"
@@ -51,7 +57,7 @@ def get_zips(url: str, filter: re.Pattern = None):
         
     document = BeautifulSoup(res.text, "html.parser")
 
-    return parse_zips(document, filter)
+    return parse_zips(document, filter, page_url=BASE_URL + url)
 
 def get_zips_parallel(urls: list[str], filter: re.Pattern=None, max_workers=10):
     results = []
@@ -64,27 +70,43 @@ def get_zips_parallel(urls: list[str], filter: re.Pattern=None, max_workers=10):
     
     return results
 
-def parse_zips(document: BeautifulSoup, filter: re.Pattern = None) -> dict:
-    links: list[Tag] = document.find_all("a")
+PDF_LINK = re.compile(r".+\.pdf$", re.IGNORECASE)
+
+def find_level_heading(link: Tag) -> Tag | None:
+    # closest previous heading (h4 > h3 > h2 > h1) that names a level ("Nível ...")
+    for tag in ("h4", "h3", "h2", "h1"):
+        title = link.find_previous(tag)
+        if title is not None and re.match(r"Nível.+", title.get_text().strip()):
+            return title
+    return None
+
+def find_exam_pdf(link: Tag, heading: Tag | None, page_url: str) -> str | None:
+    """
+    Absolute url of the exam PDF of the level ``link`` belongs to, looking at
+    the previous PDF links under the same level heading. A link with "prova"
+    in it is preferred (other PDFs may be comments/solutions).
+    """
+    candidates = []
+    for pdf in link.find_all_previous("a", href=PDF_LINK):
+        if find_level_heading(pdf) is not heading:
+            break  # left the section of this level
+        candidates.append(pdf.attrs["href"])
+
+    if not candidates:
+        return None
+
+    chosen = next((href for href in candidates if "prova" in href.lower()), candidates[0])
+    return urljoin(page_url, chosen)
+
+def parse_zips(document: BeautifulSoup, filter: re.Pattern = None, page_url: str = BASE_URL + "/") -> dict:
+    links: list[Tag] = document.find_all("a", href=True)
     
     res = []
     
     for link in links:
         if filter is not None and not filter.match(link.attrs["href"]): continue
-        title = link.find_previous("h4")
-        if title is None or not re.match(r"Nível.+", title.get_text()):
-            title = link.find_previous("h3")
-        if title is None or not re.match(r"Nível.+", title.get_text()):
-            title = link.find_previous("h2")
-        if title is None or not re.match(r"Nível.+", title.get_text()):
-            title = link.find_previous("h1")
-        if title is None or not re.match(r"Nível.+", title.get_text()):
-            title = None
-        
-        
-        
-        if title is None: title = ""
-        else: title = title.get_text()
+        heading = find_level_heading(link)
+        title = heading.get_text() if heading is not None else ""
         
         pmatch = re.match(re.compile(r"/static/extras/obi(\d{4})/.*?(cf|f\d+)", re.IGNORECASE), link.attrs["href"])
         
@@ -95,6 +117,7 @@ def parse_zips(document: BeautifulSoup, filter: re.Pattern = None) -> dict:
         
         res.append({
             "link": link.attrs["href"],
+            "pdf": find_exam_pdf(link, heading, page_url),
             "level": convert_level(title),
             "phase": phase,
             "year": year
@@ -130,7 +153,7 @@ def parse_urls(urls: list[dict]):
     urls = sorted(urls, key=lambda url: (url["year"], url["phase"], url["level"]))
     
     for link in urls:
-        data = [link["link"], False]
+        data = make_problem(link["link"], False, link.get("pdf"))
         
         name = re.match(re.compile(r".+_(.+)\.zip"), link["link"]).group(1)
 
