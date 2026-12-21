@@ -1,28 +1,20 @@
-from flask import request, Blueprint, jsonify
-from services.search_services import search
+from typing import Annotated
+
+from fastapi import APIRouter, Query
+
 from dtos.validate_search_dto import ValidateSearchDTO
+from services.search_services import search
 
-search_BP = Blueprint("search", __name__, url_prefix="/search")
+router = APIRouter(prefix="/search", tags=["Search"])
 
-@search_BP.route("/", methods=["GET"])
-def search_question():
+# "/search/" is the documented path; "/search" answers too (no redirect)
+@router.get("/")
+@router.get("", include_in_schema=False)
+def search_question(query: Annotated[ValidateSearchDTO, Query()]):
     """
-    :<json string year: Match with exactly the given year
-    :<json string phase: Match with exactly the given phase
-    :<json string level: Match with exactly the given level
-    :<json string problem: Match with start of the given problem
+    Searches the problems. Every filter is optional and they are combined.
 
-    :status 200: Returns a nested dictionary of the data that match the given parameters.
-                 Empty data means that there was no match for a term
-    
-    :status 500: Server error, see the ``error`` field of response
+    Returns `{data: {year: {phase: {level: {problem: {zip, downloaded, pdf}}}}}}`
+    with only the branches that match. Empty `data` means no match.
     """
-    query = ValidateSearchDTO(
-        year = request.args.get("year"),
-        phase = request.args.get("phase"),
-        level = request.args.get("level"),
-        problem = request.args.get("problem")
-    )
-
-    response, status = search(query)
-    return jsonify(response), status
+    return search(query)

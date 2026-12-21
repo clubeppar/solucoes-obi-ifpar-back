@@ -1,10 +1,12 @@
-from .questions_routes import questions_BP
-from .search_routes import search_BP
-from .navigation_routes import nav_BP
-from .admin_routes import admin_BP
+from fastapi import FastAPI
 
-def register_routes(app):
-    app.register_blueprint(questions_BP)
-    app.register_blueprint(search_BP)
-    app.register_blueprint(nav_BP)
-    app.register_blueprint(admin_BP)
+from .admin_routes import router as admin_router
+from .navigation_routes import router as navigation_router
+from .questions_routes import router as questions_router
+from .search_routes import router as search_router
+
+def register_routes(app: FastAPI) -> None:
+    app.include_router(questions_router)
+    app.include_router(search_router)
+    app.include_router(navigation_router)
+    app.include_router(admin_router)
