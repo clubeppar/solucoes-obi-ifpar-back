@@ -1,3 +1,4 @@
+import argparse
 import requests, re, json, zipfile, os.path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -111,19 +112,30 @@ def download_zip(url: list[str, str], base_folder=ANSWERS_PATH):
     # success?
     return True, zip_url
 
-def download_zips_parallel(urls: list[list[str, str]], base_folder=ANSWERS_PATH, max_workers=10):
+def _no_progress(stage=None, current=None, total=None):
+    pass
+
+def download_zips_parallel(urls: list[list[str, str]], base_folder=ANSWERS_PATH, max_workers=10, progress=None):
+    # progress(stage, current, total) is called after each zip (see services/jobs.py)
+    progress = progress or _no_progress
     results = []
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_urls = {executor.submit(download_zip, url, base_folder): url for url in urls}
+        stage = "Baixando gabaritos"
+        progress(stage, 0, len(future_to_urls))
 
-        for future in as_completed(future_to_urls):
+        for done, future in enumerate(as_completed(future_to_urls), start=1):
+            progress(stage, done, len(future_to_urls))
             if future.result() and future.result()[0]:
                 results.append(future.result()[1])
     
     return results
 
-def main(years: set[str] | None = None):
+def main(years: set[str] | None = None, progress=None) -> dict:
+    # errors of this run only (the dict is module level)
+    invalid_zips.clear()
+
     with JSON_PATH.open(encoding="utf-8") as file:
         answer_data = normalize_data(json.load(file))
 
@@ -133,7 +145,8 @@ def main(years: set[str] | None = None):
     answer_urls = get_filtered_urls(answer_data)
 
     # download all the zips
-    downloaded = download_zips_parallel(answer_urls)
+    downloaded = download_zips_parallel(answer_urls, progress=progress)
+    if progress: progress("Salvando")
 
     # update the urls file
     update_urls(downloaded)
@@ -141,5 +154,13 @@ def main(years: set[str] | None = None):
     # pretty print all errors to stdout
     pprint(invalid_zips, indent=2)
 
+    return {
+        "downloaded": len({url[0] if isinstance(url, (list, tuple)) else url for url in downloaded}),
+        "errors": dict(invalid_zips),
+    }
+
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Downloads the answer zips that were not downloaded yet")
+    parser.add_argument("years", nargs="*", help="only these years (e.g. 2025 2024)")
+    args = parser.parse_args()
+    print(main(set(args.years) or None))

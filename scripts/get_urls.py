@@ -1,3 +1,4 @@
+import argparse
 import requests, re, json
 from bs4 import BeautifulSoup, Tag
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -36,14 +37,21 @@ def get_links(url: str, filter: re.Pattern = None):
         return filtered_links
     return links
 
-def get_links_parallel(urls: list[str], filter: re.Pattern=None, max_workers=10):
+def _no_progress(stage=None, current=None, total=None):
+    pass
+
+def get_links_parallel(urls: list[str], filter: re.Pattern=None, max_workers=10, progress=None, stage=None):
+    # progress(stage, current, total) is called after each page (see services/jobs.py)
+    progress = progress or _no_progress
     results = []
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_urls = {executor.submit(get_links, url, filter): url for url in urls}
+        progress(stage, 0, len(future_to_urls))
 
-        for future in as_completed(future_to_urls):
+        for done, future in enumerate(as_completed(future_to_urls), start=1):
             results.extend(future.result())
+            progress(stage, done, len(future_to_urls))
     
     return results
 
@@ -59,14 +67,17 @@ def get_zips(url: str, filter: re.Pattern = None):
 
     return parse_zips(document, filter, page_url=BASE_URL + url)
 
-def get_zips_parallel(urls: list[str], filter: re.Pattern=None, max_workers=10):
+def get_zips_parallel(urls: list[str], filter: re.Pattern=None, max_workers=10, progress=None, stage=None):
+    progress = progress or _no_progress
     results = []
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_urls = {executor.submit(get_zips, url, filter): url for url in urls}
+        progress(stage, 0, len(future_to_urls))
 
-        for future in as_completed(future_to_urls):
+        for done, future in enumerate(as_completed(future_to_urls), start=1):
             results.extend(future.result())
+            progress(stage, done, len(future_to_urls))
     
     return results
 
@@ -98,7 +109,18 @@ def find_exam_pdf(link: Tag, heading: Tag | None, page_url: str) -> str | None:
     chosen = next((href for href in candidates if "prova" in href.lower()), candidates[0])
     return urljoin(page_url, chosen)
 
-def parse_zips(document: BeautifulSoup, filter: re.Pattern = None, page_url: str = BASE_URL + "/") -> dict:
+def parse_zips(
+    document: BeautifulSoup,
+    filter: re.Pattern = None,
+    page_url: str = BASE_URL + "/",
+    year: str | None = None,
+    phase: str | None = None,
+) -> list[dict]:
+    """
+    Finds the answer zips of a page. Year and phase come from the zip url
+    (``/static/extras/obi2025/...f1...``) unless ``year`` and ``phase`` are
+    given (pages out of the usual pattern, see ``scripts/add_by_link.py``).
+    """
     links: list[Tag] = document.find_all("a", href=True)
     
     res = []
@@ -108,19 +130,23 @@ def parse_zips(document: BeautifulSoup, filter: re.Pattern = None, page_url: str
         heading = find_level_heading(link)
         title = heading.get_text() if heading is not None else ""
         
-        pmatch = re.match(re.compile(r"/static/extras/obi(\d{4})/.*?(cf|f\d+)", re.IGNORECASE), link.attrs["href"])
-        
-        year = pmatch.group(1)
-        phase = pmatch.group(2)
-        
-        if phase[0] == "f": phase = phase[1]
+        if year is not None and phase is not None:
+            link_year, link_phase = str(year), str(phase)
+        else:
+            pmatch = re.match(re.compile(r"/static/extras/obi(\d{4})/.*?(cf|f\d+)", re.IGNORECASE), link.attrs["href"])
+            if pmatch is None:
+                print(f"Skipping zip out of the expected pattern: {link.attrs['href']}")
+                continue
+            link_year = pmatch.group(1)
+            link_phase = pmatch.group(2)
+            if link_phase[0] == "f": link_phase = link_phase[1]
         
         res.append({
             "link": link.attrs["href"],
             "pdf": find_exam_pdf(link, heading, page_url),
             "level": convert_level(title),
-            "phase": phase,
-            "year": year
+            "phase": link_phase,
+            "year": link_year
         })
     
     return res
@@ -161,21 +187,50 @@ def parse_urls(urls: list[dict]):
     
     return parsed
 
-def main(years_set: set[str] | None = None):
+JSON_PATH = Path(__file__).resolve().parent.parent / "questions" / "answer_urls.json"
+
+
+def main(years_set: set[str] | None = None, progress=None) -> dict:
+    """
+    Scrapes the years again from scratch, with every ``downloaded`` flag set
+    to false. With ``years_set`` only those years are replaced and the other
+    years already in the json are kept.
+    """
+    progress = progress or _no_progress
+    progress("Lendo a lista de anos da OBI")
     # won't explain all the regex in here, just know they match the links needed
     years = get_links("/passadas/", re.compile(r"^/passadas/OBI.+"))
     if years_set:
         years = [year for year in years if year[13:-1] in years_set]
 
-    exams = get_links_parallel(years, re.compile(r"^/passadas/OBI\d{4}.+programacao.+"))
+    exams = get_links_parallel(years, re.compile(r"^/passadas/OBI\d{4}.+programacao.+"),
+                               progress=progress, stage="Lendo as provas de cada ano")
     
-    answer_urls = get_zips_parallel(exams, re.compile(r".+\.zip"))
+    answer_urls = get_zips_parallel(exams, re.compile(r".+\.zip"),
+                                    progress=progress, stage="Lendo os gabaritos de cada prova")
+    progress("Salvando")
+    parsed = json.loads(json.dumps(parse_urls(answer_urls)))
 
-    output_path = Path("questions/answer_urls.json")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    data = {}
+    if years_set and JSON_PATH.exists():
+        # keep the years that were not asked for
+        with JSON_PATH.open(encoding="utf-8") as file:
+            data = {year: value for year, value in json.load(file).items() if year not in years_set}
+    data.update(parsed)
+
+    JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
     # dump all the urls in a file
-    with output_path.open("w") as dump_file:
-        json.dump(parse_urls(answer_urls), dump_file, indent=2)
+    with JSON_PATH.open("w", encoding="utf-8") as dump_file:
+        json.dump(data, dump_file, indent=2)
+
+    return {"years": sorted(parsed), "problems": count_problems(parsed)}
+
+
+def count_problems(data: dict) -> int:
+    return sum(len(problems) for phases in data.values() for levels in phases.values() for problems in levels.values())
         
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Scrapes the OBI years from scratch (every downloaded flag is reset)")
+    parser.add_argument("years", nargs="*", help="only these years (e.g. 2025 2024); the other years in the json are kept")
+    args = parser.parse_args()
+    print(main(set(args.years) or None))

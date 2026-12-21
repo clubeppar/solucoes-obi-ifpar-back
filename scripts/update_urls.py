@@ -67,7 +67,7 @@ def merge_data(existing: dict, new_data: dict) -> dict:
                     
     return merged
 
-def main(years_set: set[str] | None = None, refresh_existing: bool = False):
+def main(years_set: set[str] | None = None, refresh_existing: bool = False, progress=None) -> dict:
     """
     :param years_set: only these years (all of them if None)
     :param refresh_existing: also scrape the years already in the json (to
@@ -75,6 +75,8 @@ def main(years_set: set[str] | None = None, refresh_existing: bool = False):
                              their ``downloaded`` flags
     """
 
+    progress = progress or get_urls._no_progress
+    progress("Lendo a lista de anos da OBI")
     web_scraped_years = get_urls.get_links(r"/passadas/", re.compile(r"^/passadas/OBI.+"))
 
     if years_set:
@@ -90,18 +92,26 @@ def main(years_set: set[str] | None = None, refresh_existing: bool = False):
 
 
     # aproveitando a lógica de get_urls
-    exams = get_urls.get_links_parallel(years, re.compile(r"^/passadas/OBI\d{4}.+programacao.+"))
+    exams = get_urls.get_links_parallel(years, re.compile(r"^/passadas/OBI\d{4}.+programacao.+"),
+                                        progress=progress, stage="Lendo as provas de cada ano")
     
-    answer_urls = get_urls.get_zips_parallel(exams, re.compile(r".+\.zip"))
+    answer_urls = get_urls.get_zips_parallel(exams, re.compile(r".+\.zip"),
+                                             progress=progress, stage="Lendo os gabaritos de cada prova")
+    progress("Salvando")
 
     new_parsed_data = get_urls.parse_urls(answer_urls)
 
     # Junta os dois Jsons em um só
     final_data = merge_data(json_data, new_parsed_data)
+    save_data(final_data)
 
+    scraped_years = sorted(new_parsed_data)
+    return {"years": scraped_years, "problems": get_urls.count_problems(new_parsed_data)}
+
+def save_data(data: dict):
     JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
     with JSON_PATH.open("w", encoding="utf-8") as dump_file:
-        json.dump(final_data, dump_file, indent=2)
+        json.dump(data, dump_file, indent=2)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Adds the OBI years that are not in the json yet")
