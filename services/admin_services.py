@@ -1,4 +1,5 @@
 from dotenv import load_dotenv
+import hmac
 import os
 from datetime import datetime, timedelta, timezone
 from flask import request
@@ -6,16 +7,19 @@ import jwt
 from scripts import get_urls
 from scripts import download_answers
 from scripts import update_urls
-from werkzeug.security import generate_password_hash, check_password_hash
+from scripts import add_by_link
 from functools import wraps
 from dtos.login_dto import LoginDTO
 from dtos.auth_dto import AuthDTO
-from dtos.reset_password_dto import ResetPasswordDTO
 from errors.unauthorized import Unauthorized
 from errors.forbidden import Forbidden
 from errors.invalid_field import InvalidField
 from errors.missing_field import MissingField
+from errors.conflict import Conflict
+from errors.content_not_found import ContentNotFound
+from dtos.add_questions_by_link_dto import AddQuestionsByLinkDTO
 from services import answers_data
+from services.jobs import JobManager, JobAlreadyRunning
 
 load_dotenv()
 
@@ -26,20 +30,28 @@ if JWT_SECRET_KEY is None:
     print("Include in the .env the ADMIN_JWT_SECRET_KEY")
     exit(1)
 
-if os.getenv("ADMIN_PASSWORD") is None:
+# admin credentials come only from the .env (to change them, edit it and restart the server)
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD")
+if not ADMIN_PASSWORD:
     print("Include in the .env the ADMIN_PASSWORD")
     exit(1)
 
-# default for now just for testing
-admin_user = "admin"
-admin_pass = generate_password_hash(os.getenv("ADMIN_PASSWORD"))
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME")
+if not ADMIN_USERNAME:
+    ADMIN_USERNAME = "admin"
+    print("ADMIN_USERNAME is not in the .env, using the default username \"admin\"")
 
 jwt_count = 0
 
-def is_admin(username, password):
-    if username == admin_user and check_password_hash(admin_pass, password):
-        return True
-    return False
+def _same(given, expected: str) -> bool:
+    # constant time comparison (does not reveal how many characters matched)
+    return isinstance(given, str) and hmac.compare_digest(given.encode(), expected.encode())
+
+def is_admin(username, password) -> bool:
+    # both are always compared, so a wrong username takes as long as a wrong password
+    user_ok = _same(username, ADMIN_USERNAME)
+    pass_ok = _same(password, ADMIN_PASSWORD)
+    return user_ok and pass_ok
 
 def login(data: LoginDTO):
     global jwt_count
@@ -109,42 +121,101 @@ def requires_admin(func):
     
     return wrapper
 
-@requires_admin
-def reset_password(data: ResetPasswordDTO):
-    #TODO: make system work for multiple admins
-    global admin_pass
-    data = data or {}
-    new_password = data.get("new_password")
-    if new_password is None:
-        raise MissingField("Missing \"new_password\" field in body")
-    if not isinstance(new_password, str) or not new_password.strip():
-        raise InvalidField("\"new_password\" must be a non-empty string")
-    new_password = new_password.strip()
-    
-    admin_pass = generate_password_hash(new_password)
-    
-    return {}, 200
+# Admin operations run as background jobs (they may take minutes): starting
+# one answers 202 with the job, the client follows it with get_job/current_job
+jobs = JobManager(on_finish=lambda job: answers_data.invalidate())
+
+def _start_job(kind: str, params: dict, func) -> tuple[dict, int]:
+    try:
+        job = jobs.start(kind, params, func)
+    except JobAlreadyRunning as e:
+        raise Conflict(
+            "Another admin operation is still running, wait for it to finish",
+            payload={"job": e.job.to_dict()},
+        )
+    return {"job": job.to_dict()}, 202
+
+def _parse_years(years) -> set[str] | None:
+    if not years:
+        return None
+    if not isinstance(years, list) or not all(isinstance(y, (str, int)) and str(y).isdigit() and len(str(y)) == 4 for y in years):
+        raise InvalidField("Invalid field \"years\", must be a list of years like [\"2025\", \"2024\"]")
+    return {str(y) for y in years}
 
 @requires_admin
-def clear_urls(years: list[str] | None):
-    years = set(years) if years else None
-    get_urls.main(years)
-    answers_data.invalidate()
-    
-    return {}, 200
-    
-@requires_admin
-def download_zips(years: list[str] | None):
-    years = set(years) if years else None
-    download_answers.main(years)
-    answers_data.invalidate()
-    
-    return {}, 201
+def verify():
+    # requires_admin already validated the token; it is decoded again only to return its data
+    token = request.headers["Authorization"].split()[1]
+    decoded = jwt.decode(token, key=JWT_SECRET_KEY, algorithms=["HS256"])
+    return {
+        "username": decoded.get("username"),
+        "expires_at": datetime.fromtimestamp(decoded["exp"], tz=timezone.utc).isoformat(),
+    }, 200
 
 @requires_admin
-def modernize_urls(years: list[str] | None, refresh_existing: bool = False):
-    years = set(years) if years else None
-    update_urls.main(years, refresh_existing=refresh_existing)
-    answers_data.invalidate()
+def get_job(job_id: str):
+    job = jobs.get(job_id)
+    if job is None:
+        raise ContentNotFound("Job not found (the server may have restarted)")
+    return {"job": job.to_dict()}, 200
 
-    return {}, 201
+@requires_admin
+def current_job():
+    job = jobs.current()
+    return {"job": job.to_dict() if job else None}, 200
+
+@requires_admin
+def clear_urls(years):
+    years = _parse_years(years)
+    return _start_job(
+        "clear_urls",
+        {"years": sorted(years) if years else None},
+        lambda report: get_urls.main(years, progress=report),
+    )
+
+@requires_admin
+def download_zips(years):
+    years = _parse_years(years)
+    return _start_job(
+        "download_zips",
+        {"years": sorted(years) if years else None},
+        lambda report: download_answers.main(years, progress=report),
+    )
+
+@requires_admin
+def modernize_urls(years, refresh_existing: bool = False):
+    years = _parse_years(years)
+    return _start_job(
+        "update_urls",
+        {"years": sorted(years) if years else None, "refresh_existing": refresh_existing},
+        lambda report: update_urls.main(years, refresh_existing=refresh_existing, progress=report),
+    )
+
+@requires_admin
+def add_questions_by_link(body: dict):
+    # validated here (after requires_admin) so unauthenticated calls get 401 first,
+    # and before the job so invalid fields get 400 right away
+    data = AddQuestionsByLinkDTO(
+        body.get("year"),
+        body.get("phase"),
+        body.get("url"),
+        body.get("download", False),
+    )
+
+    def run(report):
+        # add_by_link.PageError (page not reachable) ends the job as failed
+        result = add_by_link.main(data.year, data.phase, data.url, progress=report)
+
+        if not result["problems"]:
+            raise ValueError("No answer zip (.zip) was found in this page")
+
+        if data.download:
+            result["download"] = download_answers.main({data.year}, progress=report)
+
+        return result
+
+    return _start_job(
+        "add_questions_by_link",
+        {"year": data.year, "phase": data.phase, "url": data.url, "download": data.download},
+        run,
+    )
