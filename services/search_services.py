@@ -1,17 +1,5 @@
-import json
 from dtos.validate_search_dto import ValidateSearchDTO
-
-JSON_DATA = {}
-
-def load_json():
-    global JSON_DATA
-    if JSON_DATA != {}:
-        return
-    try:
-        with open("./questions/answer_urls.json", "r", encoding="utf-8") as json_file:
-            JSON_DATA = json.load(json_file)
-    except FileNotFoundError:
-        JSON_DATA = {}
+from services import answers_data
 
 def search_by_year(data: dict, year: str) -> dict[str, dict]:
     if year in data:
@@ -68,9 +56,7 @@ def search(data: ValidateSearchDTO) -> tuple[dict[str, dict | str], int]:
         level = data.level
         problem = data.problem
         
-        load_json()
-
-        json_data = JSON_DATA
+        json_data = answers_data.get_data(required=False)
 
         if year:
             json_data = search_by_year(json_data, year)

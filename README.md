@@ -72,14 +72,37 @@ Instale as dependências do Python:
 pip install -r requirements.txt
 ```
 
-Atualize os dados das questões:
+Crie (ou recrie do zero) a lista de questões. Atenção: os anos lidos voltam a constar como não baixados:
 ```bash
-python scripts/get_urls.py
+python scripts/get_urls.py             # todos os anos
+python scripts/get_urls.py 2025 2024   # só esses anos (os outros continuam como estão)
 ```
+
+Se você já tem o `questions/answer_urls.json`, use o `update_urls.py` (adiciona só os anos novos). Com `--refresh` ele também raspa de novo os anos que já existem, preenchendo campos novos como o link do PDF da prova, sem perder quais gabaritos já foram baixados:
+```bash
+python scripts/update_urls.py --refresh          # todos os anos
+python scripts/update_urls.py 2025 2024 --refresh  # só esses anos
+```
+
+Para páginas da OBI fora do padrão das provas passadas (por exemplo, a página de cadernos de uma prova recente), adicione as questões informando o ano, a fase e o link. Também dá para fazer isso pelo painel admin do site (`/admin`) ou pelo endpoint `POST /admin/add_questions_by_link`:
+```bash
+python scripts/add_by_link.py 2026 1 https://olimpiada.ic.unicamp.br/resultados/fase1/programacao/cadernos/
+```
+
+Cada questão no JSON tem o formato:
+```json
+"pizzaria": {
+  "zip": "/static/extras/obi2025/gabaritos/2025f1pj_pizzaria.zip",
+  "downloaded": true,
+  "pdf": "https://olimpiada.ic.unicamp.br/static/extras/obi2025/provas/ProvaOBI2025_f1p1.pdf"
+}
+```
+O formato antigo (`[zip, baixado]`) ainda é aceito e é convertido na próxima vez que um script salvar o arquivo.
 
 Baixe os gabaritos de todas as questões (opcional - necessário apenas se for usar a função de submissão):
 ```bash
-python scripts/download_answers.py
+python scripts/download_answers.py             # todos os anos
+python scripts/download_answers.py 2025 2024   # só esses anos
 ```
 Ou baixe e extraia cada gabarito manualmente para a pasta ```questions/answers/<nome_do_zip>```.
 
@@ -92,6 +115,14 @@ O backend estará disponível em:
 ```bash
 http://127.0.0.1:5000
 ```
+
+### Em produção
+
+Use o gunicorn com **um único processo** e algumas threads:
+```bash
+gunicorn app:app --workers 1 --threads 4
+```
+As operações do painel admin (atualizar questões, baixar gabaritos...) podem levar minutos e rodam em segundo plano, numa thread: a requisição responde na hora com a tarefa criada, e o painel consulta o andamento em `GET /admin/jobs/<id>`. O estado das tarefas fica na memória do processo, por isso deve haver um só processo (com mais de um, cada um teria as suas tarefas). As threads permitem que o site continue atendendo enquanto uma tarefa roda. Se o servidor reiniciar no meio de uma tarefa, ela se perde, mas o que já foi salvo continua salvo: basta rodá-la de novo.
 
 ## Documentação
 

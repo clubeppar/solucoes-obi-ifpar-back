@@ -1,0 +1,17 @@
+# Normaliza quebras de linha: LF no repositório, conversão automática no checkout
+* text=auto
+
+# Casos de teste das questões: nunca converter
+*.in -text
+*.sol -text
+
+# Binários
+*.png binary
+*.jpg binary
+*.zip binary
+*.pdf binary
+*.pickle binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
