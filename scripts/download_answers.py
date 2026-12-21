@@ -4,6 +4,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pprint import pprint
 from pathlib import Path
 
+try:
+    from scripts.problem_entry import normalize_data
+except ModuleNotFoundError:
+    from problem_entry import normalize_data
+
 # global to print errors at end of program
 invalid_zips = {}
 
@@ -22,28 +27,28 @@ def get_filtered_urls(data: dict[dict[dict[dict[dict]]]]):
             for level_key, level in phase.items():
                 level: dict = level
                 for name, info in level.items():
-                    if not info[1]:
+                    if not info["downloaded"]:
                         folderName = f"{year_key}_{phase_key}_{name}"
                         if folderName in folderNames: 
-                            filtered.append(((info[0], True), folderName))
+                            filtered.append(((info["zip"], True), folderName))
                             continue
                         # url has not been downloaded, append to download later
-                        filtered.append((info[0], folderName))
+                        filtered.append((info["zip"], folderName))
                         folderNames.add(folderName)
     
     return filtered
 
 def update_urls(urls: list[str]): # updates to True
     with JSON_PATH.open(encoding="utf-8") as file:
-        answer_data = json.load(file)
+        answer_data = normalize_data(json.load(file))
 
-    def mark_flag_as_downloaded(object, target_url):
-        if isinstance(object, dict):
-            for value in object.values():
-                if isinstance(value, list) and len(value) == 2 and value[0] == target_url:
-                    value[1] = True
-                else:
-                    mark_flag_as_downloaded(value, target_url)
+    def mark_flag_as_downloaded(data, target_url):
+        for phases in data.values():
+            for levels in phases.values():
+                for problems in levels.values():
+                    for info in problems.values():
+                        if info["zip"] == target_url:
+                            info["downloaded"] = True
 
     for url in urls:
         # support either a string (downloaded zip url) or a (url, name) pair
@@ -120,7 +125,7 @@ def download_zips_parallel(urls: list[list[str, str]], base_folder=ANSWERS_PATH,
 
 def main(years: set[str] | None = None):
     with JSON_PATH.open(encoding="utf-8") as file:
-        answer_data = json.load(file)
+        answer_data = normalize_data(json.load(file))
 
     if years:
         answer_data = {year: data for year, data in answer_data.items() if year in years}

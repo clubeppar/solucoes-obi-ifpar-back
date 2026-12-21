@@ -18,7 +18,8 @@ def get_tree():
     :>json string version: Hash of the current data, use it to cache the tree
     :>json boolean unchanged: Whether the given ``version`` is still the current one
     :>json array tree: (only when ``unchanged`` is false) list of
-                       ``{year, phases: [{phase, levels: [{level, problems: [{name, available}]}]}]}``,
+                       ``{year, phases: [{phase, levels: [{level, problems: [{name, available, pdf}]}]}]}``,
+                       ``pdf`` is the url of the exam PDF or null,
                        years in descending order
     """
     return nav_tree(request.args.get("version"))
@@ -104,5 +105,6 @@ def get_specific_problem(year: str, phase: str, level: str, problem: str):
     :>json string nivel: Level provided
     :>json string url: Url for the answer zip stored at the obi website
     :>json boolean flag: Whether the server has the problem avaliable or not
+    :>json string pdf: Url of the exam PDF at the obi website (null if not found)
     """
     return nav_problem(year, phase, level, problem)

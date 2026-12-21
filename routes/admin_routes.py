@@ -81,6 +81,9 @@ def modernize_urls():
     been grabbed yet. Set their flags to 'false', if there are any
 
     :<json list[string] years (optional): years of OBI that the service will get
+    :<json boolean refresh_existing (optional): also scrape the years already
+        stored (fills new fields such as the exam ``pdf``) keeping the
+        ``downloaded`` flags. Default false
 
     :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
 
@@ -90,5 +93,7 @@ def modernize_urls():
     body = request.get_json(silent=True) or {}
     years: list[str] | None = body.get("years") or None
 
-    data, status = admin_services.modernize_urls(years)
+    refresh_existing = bool(body.get("refresh_existing", False))
+
+    data, status = admin_services.modernize_urls(years, refresh_existing)
     return data, status
