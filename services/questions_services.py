@@ -7,11 +7,20 @@ import time
 import psutil
 import shutil
 import sys
+import threading
 
+from config import PROJECT_ROOT, settings
 from dtos.validate_questions_dto import ValidateQuestionDTO
-from errors.content_not_found import ContentNotFound
-from errors.not_implemented import NotSupported
-from errors.invalid_field import InvalidField
+from errors import ContentNotFound, InvalidField, ServiceUnavailable
+
+ANSWERS_DIR = PROJECT_ROOT / "questions" / "answers"
+
+COMPILE_TIMEOUT = 60  # in seconds
+# Submissions judged at the same time; the others wait for a free slot (up to
+# QUEUE_TIMEOUT seconds). Without it a burst of submissions would compile and
+# run dozens of programs at once in the server's thread pool.
+QUEUE_TIMEOUT = 120  # in seconds
+_judge_slots = threading.BoundedSemaphore(settings.max_concurrent_submissions)
 
 def is_subtask_folder(name: str) -> bool:
     return bool(re.match(r"^(:?\d+|teste\d+|test\d+)", name))
@@ -76,7 +85,7 @@ def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, l
         match ext:
             case ".py":
                 # sys.executable: same interpreter as the server ("python" may not exist on linux)
-                result = subprocess.run([sys.executable, "-m", "py_compile", path], capture_output=True, text=True)
+                result = subprocess.run([sys.executable, "-m", "py_compile", path], capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
                 if result.returncode != 0:
                     compile_error = (result.stderr.strip() or result.stdout.strip())
                 else:
@@ -86,7 +95,7 @@ def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, l
             case ".c":
                 # compile the file
                 exe = os.path.join(tempdir, "a.out")
-                result = subprocess.run(["gcc", "-O2", "-static", "-x", "c", path, "-o", exe, "-lm"], capture_output=True, text=True)
+                result = subprocess.run(["gcc", "-O2", "-static", "-x", "c", path, "-o", exe, "-lm"], capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
                 if result.returncode != 0:
                     compile_error = (result.stderr.strip() or result.stdout.strip())
                 else:
@@ -94,7 +103,7 @@ def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, l
             case ".cpp" | ".c++" | ".cc":
                 # compile the file
                 exe = os.path.join(tempdir, "a.out")
-                result = subprocess.run(["g++", "-std=gnu++20", "-O2", "-static", "-x", "c++", path, "-o", exe], capture_output=True, text=True)
+                result = subprocess.run(["g++", "-std=gnu++20", "-O2", "-static", "-x", "c++", path, "-o", exe], capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
                 if result.returncode != 0:
                     compile_error = (result.stderr.strip() or result.stdout.strip())
                 else:
@@ -105,13 +114,15 @@ def compile_code(filename: pathlib.Path, file: str) -> tuple[list[str] | None, l
                 os.rename(path, pathlib.Path(path).parent / f"{filename.name}")
                 path = pathlib.Path(path).parent / f"{filename.name}"
                 class_name = filename.stem
-                result = subprocess.run(["javac", path], cwd=tempdir, capture_output=True, text=True)
+                result = subprocess.run(["javac", path], cwd=tempdir, capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
                 if result.returncode != 0:
                     compile_error = (result.stderr.strip() or result.stdout.strip())
                 else:
                     cmd = ["java", "-cp", tempdir, class_name]
             case _:
                 compile_error = "Unsupported file extension."
+    except subprocess.TimeoutExpired:
+        compile_error = f"Compilation took more than {COMPILE_TIMEOUT} seconds"
     except Exception as e:
         compile_error = str(e)
 
@@ -271,7 +282,7 @@ def validate_answers(data: ValidateQuestionDTO):
     # re-assemble the folder name from the data
     folder_name = f"{year}_{phase}_{name}"
 
-    folder_path = pathlib.Path(os.path.abspath("questions/answers/" + folder_name))
+    folder_path = ANSWERS_DIR / folder_name
 
     if not os.path.exists(folder_path):
         raise ContentNotFound("Problem answer path not found")
@@ -336,32 +347,34 @@ def validate_answers(data: ValidateQuestionDTO):
     #   "max_memory": int
     # }
 
-    # compile/make the command to run the code properly
-    
-    cmd, cleanup, compile_error = compile_code(pathlib.Path(data.filename), data.file)
+    # waits for a free slot: compiling and running are the heavy part
+    if not _judge_slots.acquire(timeout=QUEUE_TIMEOUT):
+        raise ServiceUnavailable("The server is judging too many submissions, try again in a moment")
 
-    if compile_error is not None:
+    cleanup = []
+    try:
+        # compile/make the command to run the code properly
+        cmd, cleanup, compile_error = compile_code(pathlib.Path(data.filename), data.file)
+
+        if compile_error is not None:
+            return {"error": compile_error}, 422
+
+        for i, subtask in enumerate(subtasks):
+            response["subtasks"][i] = validate_subtask(subtask, cmd)
+
+            subtask_result = response["subtasks"][i]
+            if subtask_result["total_tests"] > 0 and subtask_result["total_tests"] == subtask_result["correct_tests"]:
+                correct_subtasks += 1
+    finally:
+        # temporary files are removed even if a test raised an error
         for command in cleanup:
             if callable(command):
                 command()
             else:
                 subprocess.call(command)
-        return {"error": compile_error}, 422
-
-    for i, subtask in enumerate(subtasks):
-        response["subtasks"][i] = validate_subtask(subtask, cmd)
-        
-        subtask_result = response["subtasks"][i]
-        if subtask_result["total_tests"] > 0 and subtask_result["total_tests"] == subtask_result["correct_tests"]:
-            correct_subtasks += 1
+        _judge_slots.release()
 
     response["correct_subtasks"] = correct_subtasks
-
-    for command in cleanup:
-        if callable(command):
-            command()
-        else:
-            subprocess.call(command)
 
     # add in the max time and max memory
     all_tests = [test for sub in response["subtasks"] for test in sub["tests"]]
@@ -373,7 +386,6 @@ def validate_answers(data: ValidateQuestionDTO):
 
 # test .py
 # curl -X POST -H "Content-Type: application/json" -d '{"year":"2019","level":"1","phase":"1","name":"jogo","filename":"jogo.py","file":"n=int(input())+1;print(n*(n+1)//2)"}' http://127.0.0.1:5000/questions/validate
-# curl -X POST -H "Content-Type: application/json" -d "{\}"
 # test .c
 # curl -X POST -H "Content-Type: application/json" -d '{"year":"2019","level":"1","phase":"1","name":"jogo","filename":"jogo.c","file":"#include<stdio.h>\nint main() {int n;scanf(\"%d\", &n);printf(\"%d\\n\",(n+1)*(n+2)/2);return 0;}"}' http://127.0.0.1:5000/questions/validate
 # test .java

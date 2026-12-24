@@ -65,7 +65,9 @@ def update_urls(urls: list[str]): # updates to True
         json.dump(answer_data, dump_file, indent=2)
 
 
-def download_zip(url: list[str, str], base_folder=ANSWERS_PATH):
+def download_zip(url: list[str, str], base_folder: str | None = None):
+    # read at call time (not as the default value) so ANSWERS_PATH can be changed
+    base_folder = base_folder or ANSWERS_PATH
     zip_url, name = url[0], url[1]
     
     if isinstance(zip_url, (tuple, list)):
@@ -115,7 +117,7 @@ def download_zip(url: list[str, str], base_folder=ANSWERS_PATH):
 def _no_progress(stage=None, current=None, total=None):
     pass
 
-def download_zips_parallel(urls: list[list[str, str]], base_folder=ANSWERS_PATH, max_workers=10, progress=None):
+def download_zips_parallel(urls: list[list[str, str]], base_folder: str | None = None, max_workers=10, progress=None):
     # progress(stage, current, total) is called after each zip (see services/jobs.py)
     progress = progress or _no_progress
     results = []

@@ -1,179 +1,123 @@
-from flask import request, Blueprint 
+from fastapi import APIRouter
+
+from dtos.add_questions_by_link_dto import AddQuestionsByLinkDTO
+from dtos.admin_jobs_dto import UpdateUrlsDTO, YearsDTO
+from dtos.login_dto import LoginDTO
+from routes.dependencies import AdminClaims
 from services import admin_services
 
-admin_BP = Blueprint("admin", __name__, url_prefix="/admin")
+router = APIRouter(prefix="/admin", tags=["Admin"])
 
-@admin_BP.route("/login", methods=["POST"])
-def login():
+JOB_RESPONSES = {
+    400: {"description": "Invalid field"},
+    401: {"description": "Missing, invalid or expired token"},
+    403: {"description": "Invalid signature or not an admin token"},
+    409: {"description": "Another job is running (its data is in `job`)"},
+}
+
+@router.post("/login", responses={401: {"description": "Incorrect username or password"}})
+def login(credentials: LoginDTO):
     """
-    :<json string username: Username for the admin
-    :<json string password: Password for the admin
-
-    :status 200: Login was sucessful and auth token is returned
-    :>json string token: JWT for admin authorization
-    
-    :status 401: Incorrect username or password
+    Returns `{token, expires_at}`. Send the token in the other admin routes as
+    `Authorization: Bearer <token>` (in /docs, use the "Authorize" button).
     """
-    data, status = admin_services.login(request.get_json(silent=True))
-    return data, status
+    return admin_services.login(credentials.username, credentials.password)
 
-@admin_BP.route("/verify", methods=["GET"])
-def verify():
+@router.get("/verify", responses={401: JOB_RESPONSES[401], 403: JOB_RESPONSES[403]})
+def verify(claims: AdminClaims):
+    """Checks whether the token is still valid: `{username, expires_at}` (ISO 8601, UTC)."""
+    return admin_services.verify(claims)
+
+@router.post("/clear_urls", status_code=202, responses=JOB_RESPONSES)
+def clear_urls(claims: AdminClaims, body: YearsDTO | None = None):
     """
-    Checks whether the token is still valid (e.g. a token saved by the client).
+    Scrapes the years again from scratch: their problems are replaced and every
+    `downloaded` flag is reset (the other years are kept).
+    The job result is `{years, problems}`.
 
-    :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
+    Same as `python scripts/get_urls.py [years...]`.
 
-    :status 200: Token is valid
-    :>json string username: Username of the token
-    :>json string expires_at: When the token expires (ISO 8601, UTC)
-    :status 401: Missing, invalid or expired token
-    :status 403: Invalid signature or not an admin token
+    Runs in background: the answer is `202 {job}` right away, follow it with
+    `GET /admin/jobs/{job_id}`. Only one job runs at a time (`409 {message, job}`).
     """
-    data, status = admin_services.verify()
-    return data, status
+    return admin_services.clear_urls(body.year_set() if body else None)
 
-@admin_BP.route("/clear_urls", methods=["POST"])
-def clear_urls():
+@router.post("/download_zips", status_code=202, responses=JOB_RESPONSES)
+def download_zips(claims: AdminClaims, body: YearsDTO | None = None):
     """
-    Gets all the answer urls from the OBI website automatically and resets
-    their install flag
+    Downloads and extracts the answer zips (tests) not downloaded yet.
+    The job result is `{downloaded, errors}`.
 
-    :<json list[string] years (optional): years of OBI that the service will get
+    Same as `python scripts/download_answers.py [years...]`.
 
-    :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
-
-    :status 202: Job started (it runs in background), follow it with
-                 :http:get:`/admin/jobs/(job_id)`. The job result is ``{years, problems}``
-    :>json object job: The job (see :http:get:`/admin/jobs/(job_id)`)
-    :status 400: Invalid field
-    :status 403: Invalid auth token or was unauthorized
-    :status 409: Another job is running (its data is in ``job``)
+    Runs in background: the answer is `202 {job}` right away, follow it with
+    `GET /admin/jobs/{job_id}`. Only one job runs at a time (`409 {message, job}`).
     """
-    body = request.get_json(silent=True) or {}
-    years: list[str] | None = body.get("years") or None
+    return admin_services.download_zips(body.year_set() if body else None)
 
-    data, status = admin_services.clear_urls(years)
-    return data, status
-
-@admin_BP.route("/download_zips", methods=["POST"])
-def download_zips():
+@router.post("/update_urls", status_code=202, responses=JOB_RESPONSES)
+def update_urls(claims: AdminClaims, body: UpdateUrlsDTO | None = None):
     """
-    Downloads all the answer sheets zips listed at the urls from the json
-    and unzips them to use for the server.
-    Only downloads zips with ``flag`` set to false 
+    Scrapes the years of the OBI site that are not in the server yet. With
+    `refresh_existing`, the stored years are scraped again too (fills new fields
+    such as the exam `pdf`) keeping the `downloaded` flags.
+    The job result is `{years, problems}`.
 
-    :<json list[string] years (optional): years of OBI that the service will download
+    Same as `python scripts/update_urls.py [years...] [--refresh]`.
 
-    :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
-
-    :status 202: Job started (it runs in background), follow it with
-                 :http:get:`/admin/jobs/(job_id)`. The job result is ``{downloaded, errors}``
-    :>json object job: The job (see :http:get:`/admin/jobs/(job_id)`)
-    :status 400: Invalid field
-    :status 403: Invalid auth token or was unauthorized
-    :status 409: Another job is running (its data is in ``job``)
+    Runs in background: the answer is `202 {job}` right away, follow it with
+    `GET /admin/jobs/{job_id}`. Only one job runs at a time (`409 {message, job}`).
     """
-    body = request.get_json(silent=True) or {}
-    years: list[str] | None = body.get("years") or None
+    body = body or UpdateUrlsDTO()
+    return admin_services.update_urls_job(body.year_set(), body.refresh_existing)
 
-    data, status = admin_services.download_zips(years)
-    return data, status
-
-@admin_BP.route("/update_urls", methods=["POST"])
-def modernize_urls():
+@router.post("/add_questions_by_link", status_code=202, responses=JOB_RESPONSES)
+def add_questions_by_link(claims: AdminClaims, body: AddQuestionsByLinkDTO):
     """
-    Gets all the answer urls from the OBI website automatically that haven't 
-    been grabbed yet. Set their flags to 'false', if there are any
-
-    :<json list[string] years (optional): years of OBI that the service will get
-    :<json boolean refresh_existing (optional): also scrape the years already
-        stored (fills new fields such as the exam ``pdf``) keeping the
-        ``downloaded`` flags. Default false
-
-    :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
-
-    :status 202: Job started (it runs in background), follow it with
-                 :http:get:`/admin/jobs/(job_id)`. The job result is ``{years, problems}``
-    :>json object job: The job (see :http:get:`/admin/jobs/(job_id)`)
-    :status 400: Invalid field
-    :status 403: Invalid auth token or was unauthorized
-    :status 409: Another job is running (its data is in ``job``)
-    """
-    body = request.get_json(silent=True) or {}
-    years: list[str] | None = body.get("years") or None
-
-    refresh_existing = bool(body.get("refresh_existing", False))
-
-    data, status = admin_services.modernize_urls(years, refresh_existing)
-    return data, status
-
-@admin_BP.route("/add_questions_by_link", methods=["POST"])
-def add_questions_by_link():
-    """
-    Scrapes one OBI page given by its link and adds its problems to the
-    server. Meant for pages out of the usual "provas passadas" pattern, e.g.
-    ``https://olimpiada.ic.unicamp.br/resultados/fase1/programacao/cadernos/``.
+    Scrapes one OBI page given by its link and adds its problems. Meant for
+    pages out of the usual "provas passadas" pattern, e.g.
+    `https://olimpiada.ic.unicamp.br/resultados/fase1/programacao/cadernos/`.
     Levels and exam PDFs are read from the page headings ("Nível ...").
 
-    :<json int|string year: Year of the problems (e.g. 2026)
-    :<json int|string phase: Phase of the problems: 0, 1, 2, 3 or "cf"
-    :<json string url: Link of the page (only olimpiada.ic.unicamp.br)
-    :<json boolean download (optional): also download the answer zips of
-        that year right after. Default false
+    The job result is `{year, phase, problems, download}`: `problems` has
+    `{level, name, zip, pdf, new}` for each problem found (`new` is false when
+    it was already stored) and `download` (only with `download`) is
+    `{downloaded, errors}`. The job fails if the page is not reachable or has no zip.
 
-    :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
+    Same as `python scripts/add_by_link.py <year> <phase> <url>`.
 
-    :status 202: Job started (it runs in background), follow it with
-                 :http:get:`/admin/jobs/(job_id)`. The job result is ``{year, phase, problems, download}``:
-                 ``problems`` has ``{level, name, zip, pdf, new}`` for each
-                 problem found (``new`` is false when it was already stored)
-                 and ``download`` (only with ``download``) is ``{downloaded, errors}``.
-                 The job fails if the page is not reachable or has no zip
-    :>json object job: The job (see :http:get:`/admin/jobs/(job_id)`)
-    :status 400: Invalid field
-    :status 403: Invalid auth token or was unauthorized
-    :status 409: Another job is running (its data is in ``job``)
+    Runs in background: the answer is `202 {job}` right away, follow it with
+    `GET /admin/jobs/{job_id}`. Only one job runs at a time (`409 {message, job}`).
     """
-    body = request.get_json(silent=True) or {}
+    return admin_services.add_questions_by_link(body)
 
-    result, status = admin_services.add_questions_by_link(body)
-    return result, status
-
-@admin_BP.route("/jobs/current", methods=["GET"])
-def current_job():
+@router.get("/jobs/current", responses={401: JOB_RESPONSES[401], 403: JOB_RESPONSES[403]})
+def current_job(claims: AdminClaims):
     """
-    The running job or, if none is running, the last one started. Lets the
-    admin panel find a job again after a reload.
-
-    :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
-
-    :status 200: Returns the job (``null`` if no job was started since the server started)
-    :>json object job: See :http:get:`/admin/jobs/(job_id)`
+    The running job or, if none is running, the last one started (`null` if no
+    job was started since the server started). Lets the admin panel find a job
+    again after a reload.
     """
-    data, status = admin_services.current_job()
-    return data, status
+    return admin_services.current_job()
 
-@admin_BP.route("/jobs/<string:job_id>", methods=["GET"])
-def get_job(job_id: str):
+@router.get(
+    "/jobs/{job_id}",
+    responses={
+        401: JOB_RESPONSES[401],
+        403: JOB_RESPONSES[403],
+        404: {"description": "Job not found (finished long ago or the server restarted)"},
+    },
+)
+def get_job(job_id: str, claims: AdminClaims):
     """
-    State of a background job started by the admin routes.
+    State of a background job started by the admin routes:
 
-    :param string job_id: ``job.id`` returned when the job was started
-
-    :reqheader Authorization: Bearer token given by :http:post:`/admin/login`
-
-    :status 200: Returns the job
-    :>json string job.id: Job id
-    :>json string job.kind: ``update_urls``, ``download_zips``, ``clear_urls`` or ``add_questions_by_link``
-    :>json object job.params: Parameters the job was started with
-    :>json string job.status: ``running``, ``done`` or ``failed``
-    :>json object job.progress: ``{stage, current, total}`` (``current``/``total`` may be null)
-    :>json object job.result: Result when ``done`` (depends on ``kind``)
-    :>json string job.error: Error message when ``failed``
-    :>json string job.started_at: ISO 8601 (UTC)
-    :>json string job.finished_at: ISO 8601 (UTC), null while running
-    :status 404: Job not found (finished long ago or the server restarted)
+    - `job.id`, `job.kind` (`update_urls`, `download_zips`, `clear_urls` or `add_questions_by_link`)
+    - `job.params`: parameters the job was started with
+    - `job.status`: `running`, `done` or `failed`
+    - `job.progress`: `{stage, current, total}` (`current`/`total` may be null)
+    - `job.result`: result when `done` (depends on `kind`)
+    - `job.error`: error message when `failed`
+    - `job.started_at`, `job.finished_at`: ISO 8601 (UTC), `finished_at` is null while running
     """
-    data, status = admin_services.get_job(job_id)
-    return data, status
+    return admin_services.get_job(job_id)
