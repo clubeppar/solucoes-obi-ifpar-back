@@ -1,50 +1,71 @@
-from errors.missing_field import MissingField
-from errors.invalid_field import InvalidField
+import re
 
-class ValidateQuestionDTO:
-    def __init__(
-        self,
-        year: str,
-        phase: str,
-        level: str,
-        name: str,
-        filename: str,
-        file: str
-    ):
-        self.year = year
-        self.phase = phase
-        self.level = level
-        self.name = name
-        self.filename = filename
-        self.file = file
-        
-        self.validate()
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-    def validate(self):
-        if not self.year:
-            raise MissingField("Missing field \"year\"")
+from dtos.common import LEVELS, PHASES, check_choice, require_text
 
-        if not self.year.isdigit():
-            raise InvalidField("Invalid field \"year\", not a number")
+SUPPORTED_EXTENSIONS = (".py", ".c", ".cpp", ".c++", ".cc", ".java", ".js")
 
-        if not self.phase:
-            raise MissingField("Missing field \"phase\"")
+class ValidateQuestionDTO(BaseModel):
+    """Code submitted to be judged against the tests of a problem."""
 
-        if self.phase not in ("cf", "0", "1", "2", "3"):
-            raise InvalidField("Invalid field \"phase\", not in [\"cf\", \"0\", \"1\", \"2\", \"3\"]")
+    # numbers are accepted too: {"year": 2025, "phase": 1}
+    model_config = ConfigDict(coerce_numbers_to_str=True)
 
-        # some old exams have problems without level (empty string)
-        if self.level is None:
-            raise MissingField("Missing field \"level\"")
+    year: str = Field(description="Year of the problem", examples=["2025"])
+    phase: str = Field(description='Phase: "0", "1", "2", "3" or "cf"', examples=["1"])
+    level: str = Field(
+        description='Level: "m", "j", "1", "2", "s", "u" or "" (old exams without level)',
+        examples=["1"],
+    )
+    name: str = Field(description="Name of the problem", examples=["fila"])
+    filename: str = Field(
+        description="File name with the extension of the language, e.g. `fila.cpp`. "
+        "In Java it must match the public class name. "
+        f"Extensions: {', '.join(SUPPORTED_EXTENSIONS)}",
+        examples=["fila.py"],
+    )
+    file: str = Field(description="Source code", examples=["print(input())"])
 
-        if self.level and self.level not in ("m", "j", "0", "1", "2", "s", "u"):
-            raise InvalidField("Invalid field \"level\", not in [\"m\", \"j\", \"0\", \"1\", \"2\", \"s\", \"u\"]")
+    @field_validator("year")
+    @classmethod
+    def _year(cls, value: str) -> str:
+        value = require_text(value.strip())
+        if not value.isdigit():
+            raise ValueError("not a number")
+        return value
 
-        if not self.name:
-            raise MissingField("Missing field \"name\"")
+    @field_validator("phase")
+    @classmethod
+    def _phase(cls, value: str) -> str:
+        return check_choice(require_text(value.strip().lower()), PHASES)
 
-        if not self.filename:
-            raise MissingField("Missing field \"filename\"")
+    @field_validator("level")
+    @classmethod
+    def _level(cls, value: str) -> str:
+        value = value.strip().lower()
+        return value if value == "" else check_choice(value, LEVELS)
 
-        if not self.file:
-            raise MissingField("Missing field \"file\"")
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = require_text(value.strip().lower())
+        if not re.fullmatch(r"\w+", value):
+            raise ValueError("must contain only letters, numbers and _")
+        return value
+
+    @field_validator("filename")
+    @classmethod
+    def _filename(cls, value: str) -> str:
+        value = require_text(value.strip())
+        if not value.lower().endswith(SUPPORTED_EXTENSIONS):
+            raise ValueError(f"unsupported extension, use one of {list(SUPPORTED_EXTENSIONS)}")
+        return value
+
+    @field_validator("file")
+    @classmethod
+    def _file(cls, value: str) -> str:
+        # not stripped: it is the user's code
+        if not value.strip():
+            raise ValueError("the code is empty")
+        return value

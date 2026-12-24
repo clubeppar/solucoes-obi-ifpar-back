@@ -36,12 +36,12 @@ O projeto utiliza tecnologias modernas de desenvolvimento web.
 
 ### Backend
 
-- Python
-- Flask
+- Python 3.10+
+- [FastAPI](https://fastapi.tiangolo.com/) (API), [Pydantic](https://docs.pydantic.dev/) (validação dos dados) e [Uvicorn](https://www.uvicorn.org/) (servidor)
 
 ### Documentação
 
-- Sphinx
+- Gerada automaticamente pelo FastAPI a partir do código: `/docs` e `/redoc`
 
 ### Ferramentas
 
@@ -67,8 +67,10 @@ Copie o .env e coloque as credenciais
 cp .env.example .env
 ```
 
-Instale as dependências do Python:
+Instale as dependências do Python (de preferência num ambiente virtual):
 ```bash
+python -m venv venv
+venv\Scripts\activate        # Windows (no Linux/macOS: source venv/bin/activate)
 pip install -r requirements.txt
 ```
 
@@ -106,40 +108,42 @@ python scripts/download_answers.py 2025 2024   # só esses anos
 ```
 Ou baixe e extraia cada gabarito manualmente para a pasta ```questions/answers/<nome_do_zip>```.
 
-Inicie o servidor Flask:
+Inicie o servidor (o `--reload` reinicia sozinho a cada arquivo salvo):
 ```bash
-flask --app app.py run
+uvicorn app:app --reload --port 5000
 ```
 
-O backend estará disponível em:
-```bash
-http://127.0.0.1:5000
-```
+O backend estará disponível em `http://127.0.0.1:5000` (a porta que o frontend usa em desenvolvimento) e a documentação interativa em `http://127.0.0.1:5000/docs`.
 
 ### Em produção
 
-Use o gunicorn com **um único processo** e algumas threads:
+Use o Uvicorn com **um único processo** (o padrão):
 ```bash
-gunicorn app:app --workers 1 --threads 4
+uvicorn app:app --host 0.0.0.0 --port $PORT
 ```
-As operações do painel admin (atualizar questões, baixar gabaritos...) podem levar minutos e rodam em segundo plano, numa thread: a requisição responde na hora com a tarefa criada, e o painel consulta o andamento em `GET /admin/jobs/<id>`. O estado das tarefas fica na memória do processo, por isso deve haver um só processo (com mais de um, cada um teria as suas tarefas). As threads permitem que o site continue atendendo enquanto uma tarefa roda. Se o servidor reiniciar no meio de uma tarefa, ela se perde, mas o que já foi salvo continua salvo: basta rodá-la de novo.
+O servidor precisa ter instalados os compiladores das linguagens aceitas: `gcc`, `g++`, `javac`/`java` (JDK) e `node`.
+
+As operações do painel admin (atualizar questões, baixar gabaritos...) podem levar minutos e rodam em segundo plano, numa thread: a requisição responde na hora com a tarefa criada, e o painel consulta o andamento em `GET /admin/jobs/<id>`. O estado das tarefas fica na memória do processo, por isso deve haver um só processo (com mais de um, cada um teria as suas tarefas). Enquanto uma tarefa roda, o site continua atendendo normalmente. Se o servidor reiniciar no meio de uma tarefa, ela se perde, mas o que já foi salvo continua salvo: basta rodá-la de novo.
 
 ## Documentação
 
-Você pode acessar a documentação oficial compilando ela com os dados do proprio.
+A documentação da API é gerada automaticamente pelo FastAPI a partir do código (rotas, DTOs e docstrings), então está sempre atualizada. Com o servidor rodando, acesse:
 
-### Compilar a documentação
-1. Baixe as dependências do Sphinx em `docs/requirements.txt` (deve ter as dependências do projeto já instaladas também):
-```bash
-pip install -r docs/requirements.txt
+- `http://127.0.0.1:5000/docs`: interativa (Swagger UI), dá para testar cada rota pelo navegador. Para as rotas de admin, faça o login em `POST /admin/login`, copie o `token` e clique em **Authorize**.
+- `http://127.0.0.1:5000/redoc`: em formato de leitura.
+
+### Estrutura do projeto
+
+```text
+app.py          # cria a aplicação FastAPI (CORS, erros, rotas)
+config.py       # variáveis de ambiente (.env), lidas num lugar só
+routes/         # rotas (APIRouter): recebem a requisição e chamam os services
+dtos/           # formatos e validação dos dados de entrada (Pydantic)
+services/       # regras de negócio, sem nada do framework (juiz, navegação, admin, tarefas)
+errors/         # erros da API e o formato das respostas de erro ({"message": ...})
+scripts/        # raspagem do site da OBI e download dos gabaritos (também rodam pela linha de comando)
+questions/      # dados gerados pelos scripts: answer_urls.json e answers/ (fora do git)
 ```
-
-2. Rode o comando ``rm -r docs/build/html && sphinx-build docs/source/ docs/build/html``:
-```bash
-rm -r docs/build/html && sphinx-build docs/source/ docs/build/html
-```
-
-3. A documentação estara disponível em `docs/build/html/`, use seu navegador preferido para acessar o arquivo `docs/build/html/index.html`.
 
 ## 👥 Contribuição
 

@@ -1,8 +1,8 @@
-flask
-flask_CORS
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.9
 beautifulsoup4
 psutil
 requests
 PyJWT
 python-dotenv
-gunicorn

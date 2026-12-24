@@ -6,10 +6,10 @@ Starting a job returns right away; the work runs in a thread and its state
 (progress, result or error) is read later by id. Only one job runs at a time,
 because every operation rewrites ``questions/answer_urls.json``.
 
-Plain Python on purpose (no web framework), so it works the same with Flask
-or FastAPI. The state lives in the memory of the process: run the server
-with a single process (e.g. ``gunicorn --workers 1 --threads 4``) and keep in
-mind that a restart forgets the jobs (finished work is already saved).
+Plain Python on purpose (no web framework). The state lives in the memory of
+the process: run the server with a single process (``uvicorn app:app``, the
+default ``--workers 1``) and keep in mind that a restart forgets the jobs
+(finished work is already saved).
 """
 import threading
 import traceback

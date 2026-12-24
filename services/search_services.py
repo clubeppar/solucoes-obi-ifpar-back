@@ -49,25 +49,16 @@ def search_by_problem(data: dict, problem: str) -> dict[str, dict]:
     
     return result
 
-def search(data: ValidateSearchDTO) -> tuple[dict[str, dict | str], int]:
-    try:
-        year = data.year
-        phase = data.phase
-        level = data.level
-        problem = data.problem
-        
-        json_data = answers_data.get_data(required=False)
+def search(data: ValidateSearchDTO) -> dict:
+    json_data = answers_data.get_data(required=False)
 
-        if year:
-            json_data = search_by_year(json_data, year)
-        if phase:
-            json_data = search_by_phase(json_data, phase)
-        if level:
-            json_data = search_by_level(json_data, level)
-        if problem:
-            json_data = search_by_problem(json_data, problem)
-        
-        return {"data": json_data}, 200
-    
-    except Exception as error:
-        return {"error": f"Error getting this search: {error}"}, 500
+    if data.year:
+        json_data = search_by_year(json_data, data.year)
+    if data.phase:
+        json_data = search_by_phase(json_data, data.phase)
+    if data.level:
+        json_data = search_by_level(json_data, data.level)
+    if data.problem:
+        json_data = search_by_problem(json_data, data.problem)
+
+    return {"data": json_data}

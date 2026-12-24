@@ -1,5 +1,5 @@
-from errors.invalid_field import InvalidField
-from errors.content_not_found import ContentNotFound
+from dtos.common import LEVELS, PHASES
+from errors import ContentNotFound, InvalidField
 from services import answers_data
 
 def validate(year=None, phase=None, level=None, problem=None):
@@ -12,13 +12,14 @@ def validate(year=None, phase=None, level=None, problem=None):
             raise ContentNotFound("Year not found")
 
     if phase:
-        if phase not in ("cf", "1", "2", "3", "0"):
+        if phase not in PHASES:
             raise InvalidField("Invalid phase format")
         if phase not in JSON_DATA[year]:
             raise ContentNotFound("Phase not found")
 
-    if level:
-        if level not in ("m", "j", "1", "2", "s", "u", "0"):
+    # level may be "" (old exams without level), so None means "not given"
+    if level is not None:
+        if level and level not in LEVELS:
             raise InvalidField("Invalid level format")
         if level not in JSON_DATA[year][phase]:
             raise ContentNotFound("Level not found")
@@ -62,7 +63,7 @@ def build_tree(data: dict) -> list[dict]:
         tree.append({"year": year, "phases": phases})
     return tree
 
-def nav_tree(version: str | None = None) -> tuple[dict, int]:
+def nav_tree(version: str | None = None) -> dict:
     """
     Returns every year, phase, level and problem in a single response.
     If ``version`` is the current one, the tree is not sent again.
@@ -71,7 +72,7 @@ def nav_tree(version: str | None = None) -> tuple[dict, int]:
     current_version = f"{TREE_FORMAT_VERSION}.{answers_data.get_version()}"
 
     if version and version == current_version:
-        return {"data": {"version": current_version, "unchanged": True}}, 200
+        return {"data": {"version": current_version, "unchanged": True}}
 
     return {
         "data": {
@@ -79,16 +80,16 @@ def nav_tree(version: str | None = None) -> tuple[dict, int]:
             "unchanged": False,
             "tree": build_tree(data),
         }
-    }, 200
+    }
 
-def nav_years() -> tuple[dict[str, str | list[str]], int]:
+def nav_years() -> dict[str, str | list[str]]:
     JSON_DATA = answers_data.get_data()
 
     answer_url_years = list(JSON_DATA.keys())
 
-    return {"anos": answer_url_years}, 200
+    return {"anos": answer_url_years}
 
-def nav_phases(year: str) -> tuple[dict[str, str | list[str]], int]:
+def nav_phases(year: str) -> dict[str, str | list[str]]:
     validate(year)
     JSON_DATA = answers_data.get_data()
     
@@ -97,9 +98,9 @@ def nav_phases(year: str) -> tuple[dict[str, str | list[str]], int]:
     return {
         "ano": year,
         "fases": answer_url_phases
-    }, 200
+    }
 
-def nav_levels(year: str, phase: str) -> tuple[dict[str, str | list[str]], int]:
+def nav_levels(year: str, phase: str) -> dict[str, str | list[str]]:
     validate(year, phase)
     JSON_DATA = answers_data.get_data()
 
@@ -109,9 +110,9 @@ def nav_levels(year: str, phase: str) -> tuple[dict[str, str | list[str]], int]:
         "ano": year,
         "fase": phase,
         "niveis": answer_url_levels
-    }, 200
+    }
 
-def nav_problems(year: str, phase: str, level: str) -> tuple[dict[str, str | list[str]], int]:
+def nav_problems(year: str, phase: str, level: str) -> dict[str, str | list[str]]:
     validate(year, phase, level)
     JSON_DATA = answers_data.get_data()
 
@@ -125,9 +126,9 @@ def nav_problems(year: str, phase: str, level: str) -> tuple[dict[str, str | lis
         "fase": phase,
         "nivel": level,
         "questoes": answer_url_problems
-    }, 200
+    }
 
-def nav_problem(year: str, phase: str, level: str, problem: str) -> tuple[dict[str, str], int]:
+def nav_problem(year: str, phase: str, level: str, problem: str) -> dict[str, str]:
     validate(year, phase, level, problem)
     JSON_DATA = answers_data.get_data()
 
@@ -141,4 +142,4 @@ def nav_problem(year: str, phase: str, level: str, problem: str) -> tuple[dict[s
         "url": info["zip"],
         "flag": is_available(info),
         "pdf": info.get("pdf"),
-    }, 200
+    }

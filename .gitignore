@@ -51,15 +51,13 @@ htmlcov/
 .pytype/
 .ruff_cache/
 
-# Flask / app runtime files
-instance/
+# App runtime files
 *.log
 db.sqlite3
 db.sqlite3-journal
 
-# Notebook and docs build artifacts
+# Notebook artifacts
 .ipynb_checkpoints/
-docs/_build/
 
 # Local editor and OS files
 .DS_Store
