@@ -117,6 +117,16 @@ O backend estará disponível em `http://127.0.0.1:5000` (a porta que o frontend
 
 ### Em produção
 
+O `build.sh` instala as dependências e baixa as questões e os gabaritos que o site terá:
+- os anos de `OBI_DEFAULT_YEARS` (separados por vírgula), lidos das provas passadas;
+- a edição atual (2026), que ainda não está nas provas passadas, pelos links listados no próprio `build.sh`. Quando ela passar para as provas passadas, tire-a do script e coloque o ano em `OBI_DEFAULT_YEARS`.
+
+No Render:
+- **Build Command:** `bash build.sh`
+- **Start Command:** `uvicorn app:app --host 0.0.0.0 --port $PORT`
+
+O que o build baixa faz parte do deploy. O que o painel admin baixa depois some quando o servidor reinicia ou recebe um novo deploy: para mudar as questões de vez, altere `OBI_DEFAULT_YEARS` (ou o `build.sh`) e faça um novo deploy.
+
 Use o Uvicorn com **um único processo** (o padrão):
 ```bash
 uvicorn app:app --host 0.0.0.0 --port $PORT

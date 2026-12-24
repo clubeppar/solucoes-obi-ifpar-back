@@ -15,3 +15,6 @@
 *.woff2 binary
 *.ttf binary
 *.eot binary
+
+# Shell scripts run on Linux (Render): always LF
+*.sh text eol=lf
